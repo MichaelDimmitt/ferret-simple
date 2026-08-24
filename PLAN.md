@@ -44,7 +44,23 @@ The engine is good code. It is the wrong weight class. A tool that needs a large
 install to answer a fast question does not get installed, and an uninstalled
 tool's test coverage is irrelevant.
 
-Full evidence: `../project-ferret/docs/REASSESSMENT.md`.
+Full evidence: `reference/REASSESSMENT.md`.
+
+---
+
+### Layout when done
+
+```
+ferret.sh            the whole tool
+checks/              the checks, as data sh reads natively (M1)
+skills/              reference cards for the model (M3)
+reference/           background for whoever builds it — consult, don't absorb
+PLAN.md  SPIRIT.md   what to build; what it is for
+README.md            one page (M4)
+```
+
+`reference/` is for the builder; `skills/` is for the model using the tool at
+runtime. They stay separate — see `reference/README.md`.
 
 ---
 
@@ -221,10 +237,15 @@ hand over the card.
 <what to do, and what each costs>
 ```
 
-The user has a DNS skill to contribute; ask for it rather than inventing one.
-Ship `skills/` with **one or two real skills**, not a directory of stubs — an
-empty folder of headings is worse than no folder, because it implies coverage
-that is not there.
+The user has a DNS skill to contribute; **ask for it rather than inventing
+one.** Ship `skills/` with **one or two real skills**, not a directory of
+stubs — an empty folder of headings is worse than no folder, because it
+implies coverage that is not there.
+
+`reference/SKILL_SOURCES.md` holds the provenance table and what separates a
+good card from a bad one. Record where each skill came from: a card drafted
+from memory and reviewed by nobody should not ship, and a reader deciding
+whether to trust a fix needs to be able to tell.
 
 **Exit:** `--skill dns` prints something a model can act on, and the report
 points at it when DNS is implicated.
@@ -283,16 +304,25 @@ Each was in the predecessor's plan. Each is either the model's job or bloat.
 - **Stop and ask** when a design choice is load-bearing and not settled here.
   Do not silently pick.
 
-### Source material in `../project-ferret`
+### Source material
+
+**In this repo** — `reference/`, which has its own README explaining when to
+open each. Do not read it front-to-back before starting.
 
 | Read | For |
 |---|---|
-| `ferret/bootstrap.sh` | **Start here.** M0 is mostly this file, stripped |
-| `manifest/*.json` | The 34 checks — substance, severities, taint edges, `notes` |
-| `manifest/README.md` | The two rules learned by getting them wrong |
-| `docs/SPIRIT.md` | Intent. Copied into this repo |
-| `docs/REASSESSMENT.md` | Why this repo exists, with measurements |
-| `docs/design/FRAMEWORK.md` | The evaluation theory — layers, ambient vs declared, execution order by blast radius. **Rationale, never a spec.** Consult when deciding whether a check is worth having; do not execute from it |
+| `reference/LESSONS.md` | **Before writing any check.** Three shipped defects and the rules they produced. Short |
+| `reference/FRAMEWORK.md` | Deciding whether a check is worth having. **Rationale, never a spec** — it names eleven layers; this plan implements six, deliberately |
+| `reference/REASSESSMENT.md` | Why this repo exists. The measurements behind "shell, not Go" |
+| `reference/SKILL_SOURCES.md` | Writing or reviewing a `skills/` card |
+
+**In the predecessor** — `../project-ferret`, for the two things too large to
+copy:
+
+| Read | For |
+|---|---|
+| `ferret/bootstrap.sh` | **Start M0 here.** 373 lines of POSIX sh that already do most of the job, with a defect record behind them. Strip, do not rewrite |
+| `manifest/*.json` | The 34 checks — probe, expectation, severity, taint edges, and the `notes` carrying the reasoning |
 
 Take the *judgment* from these, not the architecture. The architecture is what
 this repo exists to leave behind.
