@@ -110,17 +110,17 @@ Violating one is a failed milestone, not a tradeoff.
 
 The whole product in embryo. Everything after is more checks and better output.
 
-- [ ] `ferret.sh`, POSIX sh, runs with no arguments and prints a report
-- [ ] Findings carry: **state, title, detail, the command that produced it**,
+- [x] `ferret.sh`, POSIX sh, runs with no arguments and prints a report
+- [x] Findings carry: **state, title, detail, the command that produced it**,
       and a remedy when there is one
-- [ ] Four states — `GO` / `NO-GO` / `UNKNOWN` / `N/A` — with distinct markers
+- [x] Four states — `GO` / `NO-GO` / `UNKNOWN` / `N/A` — with distinct markers
       that survive a pipe, a CI log, and a colourblind reader. Never colour
       alone
-- [ ] Sections ordered by severity: blockers, then unknowns, then warnings,
+- [x] Sections ordered by severity: blockers, then unknowns, then warnings,
       then a passed count
-- [ ] Exit codes: `0` clean · `1` blocker · `2` unknowns present · `3` the
+- [x] Exit codes: `0` clean · `1` blocker · `2` unknowns present · `3` the
       script itself could not run. **2 is never collapsed into 0**
-- [ ] `--help`
+- [x] `--help`
 
 **Start from `../project-ferret/ferret/bootstrap.sh`.** It already does most of
 this correctly in 373 lines of POSIX sh — findings accumulation, severity
@@ -135,6 +135,45 @@ and the exit code must agree.**
 
 **Exit:** runs on a machine with nothing installed and prints something true.
 Runs under `dash`. Reports at least clock, disk, and PATH.
+
+**Done.** Reports clock, disk, inodes, arch, libc, PATH. Verified under both
+`dash` and `sh` with byte-identical output, and in a normalised `env -i`
+environment. Every value cross-checked by hand against the same commands run
+independently. Exit/headline pact tested on all three reachable branches:
+GO/0, UNKNOWN/2 (with `curl` removed from `PATH`), bad-flag/3.
+
+**Where M0 diverged from this section, and why:**
+
+1. **A fourth severity band, `WARN`, that does not affect the exit code.**
+   This section names four *states* but asks for a *warnings* section, so the
+   band was already implied. It exists because two of `bootstrap.sh`'s
+   findings had to move into it — see below.
+2. **Duplicate `PATH` entries and a dirty working tree are `WARN`, not
+   `NO-GO`.** `bootstrap.sh` made both blockers. Neither blocks anything: a
+   dirty tree is the normal state of a machine someone is working on, and
+   duplicate `PATH` entries only cost exec time. As blockers they would put a
+   NO-GO headline and exit 1 on a large share of healthy machines, which is
+   the no-false-positives invariant failing in the direction that gets a tool
+   ignored. (The dirty-tree check itself is M1/Layer 6; the rule is recorded
+   here because the severity decision was made now.)
+3. **A clean run is `GO` and exits 0.** `bootstrap.sh` could never say GO,
+   because it was a fallback that had left most of a JSON manifest unread and
+   could not claim what it had not checked. Here the script *is* the checks,
+   so there is no unread remainder and a clean run can honestly say so. This
+   is what makes exit 0 reachable at all, as this milestone requires.
+
+Two defects were found by running it rather than by testing it, in the spirit
+of `reference/LESSONS.md`, and both are recorded at their sites in the script:
+
+- The record separator was `|`, inherited from `bootstrap.sh`. Adding the
+  required *command* field broke it immediately — the first probe carrying a
+  pipeline split into extra fields and rendered `grep -i ^date:` as that
+  finding's remedy. The separator is now a tab.
+- `bootstrap.sh` read the inode percentage from a hardcoded column 8, which
+  is the macOS layout. Linux `df -Pi` puts `IUse%` at column 5, so the check
+  silently reported UNKNOWN on Linux — doing nothing on half its target
+  platforms while looking fine. The column is now located from the header,
+  verified against both real macOS output and the GNU spelling.
 
 ---
 
