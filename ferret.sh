@@ -376,6 +376,231 @@ probe_git_shallow() {
   esac
 }
 
+# --- Layer 5: package manager -----------------------------------------------
+#
+# Ported from ../project-ferret/manifest/05-packagemanager.json.
+#
+# THIS LAYER IS WHERE THE NEVER-READ-A-SECRET INVARIANT IS TESTED FOR REAL.
+# `.npmrc` holds auth tokens. The rule, from PLAN.md and AGENTS.md:
+#
+#     grep -c '_authToken' .npmrc      a COUNT.  permitted.
+#     grep '_authToken=.*' .npmrc      the VALUE. forbidden.
+#
+# One character apart. Everything below that touches .npmrc either stats it or
+# matches a NAMED non-secret setting anchored at start-of-line -- `^registry=`
+# and `^ignore-scripts=` hold a URL and a boolean, and an auth line is spelled
+# //host/:_authToken= which cannot match either anchor. No branch here emits
+# the contents of a line it has not constrained to a known-safe key.
+#
+# The severities are re-derived per the M1 rule. The manifest marks
+# pm.node_modules.present a blocker; it is not -- a repo with no install is a
+# workflow state ("about to run npm ci"), not an unusable machine.
+
+probe_pm() {
+  # Everything in this layer is about a JS project. No package.json, no layer.
+  if [ ! -f package.json ]; then
+    finding N/A "Package manager" "no package.json here; package manager checks do not apply" "test -f package.json"
+    return
+  fi
+  probe_pm_lockfiles
+  probe_pm_declared
+  probe_pm_node_modules
+  probe_pm_npmrc
+}
+
+probe_pm_lockfiles() {
+  # Two lockfiles means two package managers have run here, and the tree that
+  # results depends on which one CI happens to invoke -- the classic cause of
+  # "it resolved a different version on the build box". Zero is also a
+  # finding: an unlocked install resolves fresh every time.
+  #
+  # Named as well as counted, unlike the manifest, which counted only. The
+  # count is what a human acts on; the names are what a model needs to say
+  # which one to delete.
+  cmd='ls package-lock.json pnpm-lock.yaml yarn.lock bun.lockb bun.lock npm-shrinkwrap.json'
+  n=0; names=""
+  for f in package-lock.json pnpm-lock.yaml yarn.lock bun.lockb bun.lock npm-shrinkwrap.json; do
+    if [ -f "$f" ]; then
+      n=$((n + 1))
+      names="${names:+$names,}$f"
+    fi
+  done
+  case "$n" in
+    1) finding GO "Lockfiles" "count=1 files=$names" "$cmd" ;;
+    0) finding GO "Lockfiles" "count=0; no lockfile, so an install resolves fresh every time and is not reproducible" "$cmd" ;;
+    *) finding GO "Lockfiles" "count=$n files=$names; more than one package manager has run here, so the resolved tree depends on which one runs next" "$cmd" ;;
+  esac
+}
+
+probe_pm_declared() {
+  # Reports the declared string, or what the lockfile implies when nothing is
+  # declared. An inferred value is a real answer for a reader but not a pin --
+  # corepack cannot enforce it -- so the two are labelled differently.
+  #
+  # Reads package.json, which is not a secret: it is a manifest committed to
+  # the repo. The extraction is a sed on a named key, not a dump of the file.
+  cmd="sed -n 's/.*\"packageManager\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' package.json"
+  pm=$(tr -d '\n' < package.json 2>/dev/null \
+       | sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || pm=""
+  if [ -n "$pm" ]; then
+    finding GO "Package manager" "declared=$pm source=packageManager" "$cmd"
+    probe_pm_version_matches "$pm"
+    return
+  fi
+  # Nothing declared. Say what the lockfile implies rather than a bare "none".
+  if   [ -f pnpm-lock.yaml ];     then inferred=pnpm
+  elif [ -f yarn.lock ];          then inferred=yarn
+  elif [ -f bun.lockb ] || [ -f bun.lock ]; then inferred=bun
+  elif [ -f package-lock.json ];  then inferred=npm
+  else inferred=""; fi
+  if [ -n "$inferred" ]; then
+    finding GO "Package manager" "declared=none inferred=$inferred source=lockfile; not a pin, so corepack cannot enforce it" "$cmd"
+  else
+    finding GO "Package manager" "declared=none inferred=none; nothing states which package manager this repo expects" "$cmd"
+  fi
+}
+
+probe_pm_version_matches() {
+  # packageManager pins an EXACT version, so this is the check most likely to
+  # fire on a real repo. A major-version gap changes lockfile format and
+  # resolution.
+  #
+  # Compares literally, and says so. Real semver range satisfaction is not
+  # something to implement in sh -- an approximate comparison that looked
+  # authoritative would be exactly the confidently-wrong logic this tool is
+  # built to avoid. Equal or not-equal is honest and is what the pin means.
+  pin=$1
+  name=${pin%%@*}
+  want=${pin#*@}
+  want=${want%%+*}   # strip any +sha224 integrity suffix corepack allows
+  [ -n "$name" ] && [ "$name" != "$pin" ] || return 0
+
+  # MEASURED FROM OUTSIDE THE REPO, and that is the whole subtlety here.
+  #
+  # `pnpm --version` run inside a repo reports the PINNED version, not the
+  # binary's own: pnpm reads packageManager from package.json and self-
+  # downgrades. Verified on this machine -- the same binary says 1.0.0 against
+  # a pnpm@1.0.0 pin in-repo and 10.12.1 from /tmp. Asking in-repo therefore
+  # compares the pin against itself and can only ever answer "exact", which is
+  # a check that cannot fail: it rendered `pinned=1.0.0 installed=1.0.0
+  # match=exact` on a machine running pnpm 9.3.0. npm does not do this, which
+  # is why the defect survived the first fixture.
+  #
+  # `cd /` is a subshell cd for the measurement only; the script's own working
+  # directory is untouched, and nothing is written anywhere.
+  cmd="(cd / && $name --version)   # outside the repo: in-repo, pnpm reports the pin"
+  if ! command -v "$name" >/dev/null 2>&1; then
+    finding UNKNOWN "Package manager version" "pinned=$name@$want but $name is not on PATH; installed version not determined" "$cmd"
+    return
+  fi
+  have=$( (cd / 2>/dev/null && "$name" --version 2>/dev/null) | head -1 | tr -d ' \r') || have=""
+  if [ -z "$have" ]; then
+    finding UNKNOWN "Package manager version" "pinned=$name@$want but $name --version produced nothing" "$cmd"
+  elif [ "$have" = "$want" ]; then
+    finding GO "Package manager version" "pinned=$want installed=$have match=exact" "$cmd"
+  else
+    # Compared literally, and the finding says so. Real semver range
+    # satisfaction is not something to implement in sh; an approximate
+    # comparison that looked authoritative would be the confidently-wrong
+    # logic this tool exists to avoid. The pin is an exact pin, so literal
+    # inequality is exactly what it means to violate it.
+    finding GO "Package manager version" "pinned=$want installed=$have match=no; the pin and the binary disagree, so installs here differ from a machine that honours the pin (literal comparison, not semver range satisfaction)" "$cmd"
+  fi
+}
+
+probe_pm_node_modules() {
+  # Gated on a lockfile existing, so a repo that genuinely has no dependencies
+  # is not told to install them.
+  #
+  # Deliberately does NOT try to verify node_modules AGREES with the lockfile.
+  # Doing that honestly means resolving the full tree: slow, needs network,
+  # and is what the package manager does on install. Claiming agreement from a
+  # directory listing would be the half-verified assertion this tool exists
+  # not to make. The mtime comparison below is the honest limit.
+  lock=""
+  for f in package-lock.json pnpm-lock.yaml yarn.lock; do
+    [ -f "$f" ] && { lock="${lock:+$lock }$f"; }
+  done
+  [ -n "$lock" ] || return 0
+
+  if [ ! -d node_modules ]; then
+    finding GO "Dependencies" "node_modules=absent lockfiles=$(echo "$lock" | tr ' ' ','); nothing is installed here yet" "test -d node_modules"
+    return
+  fi
+
+  # A lockfile modified after the last install -- the normal result of pulling
+  # a branch that changed dependencies -- means the installed tree no longer
+  # matches what is committed. `-nt` is POSIX test. This detects the common
+  # case (git updated the lockfile) and cannot detect a hand-edited
+  # node_modules; that limit is stated in the finding rather than papered over.
+  # Check EVERY lockfile present, not the first one found. An earlier draft
+  # broke out of the loop at the first hit, so on a repo with two lockfiles it
+  # compared node_modules against package-lock.json while pnpm-lock.yaml was
+  # the newer one -- reporting stale=no over a genuinely stale tree. Caught by
+  # a fixture built with two lockfiles precisely because "count > 1" is itself
+  # one of this layer's findings.
+  cmd='for f in package-lock.json pnpm-lock.yaml yarn.lock; do test "$f" -nt node_modules && echo "$f"; done'
+  stale=""
+  for f in $lock; do
+    [ "$f" -nt node_modules ] && stale="${stale:+$stale,}$f"
+  done
+  names=$(echo "$lock" | tr ' ' ',')
+  if [ -n "$stale" ]; then
+    finding GO "Dependencies" "node_modules=present lockfiles=$names stale=yes newer=$stale; the lockfile is newer than the install, so the tree is not what is committed (mtime comparison; a hand-edited tree cannot be detected this way)" "$cmd"
+  else
+    finding GO "Dependencies" "node_modules=present lockfiles=$names stale=no (mtime comparison only; agreement with the lockfile is not verified)" "$cmd"
+  fi
+}
+
+probe_pm_npmrc() {
+  # See the layer header. Presence by stat; auth by COUNT only; the two
+  # readable settings are named keys anchored at start-of-line.
+  if [ ! -f .npmrc ]; then
+    finding N/A ".npmrc" "no repo-local .npmrc; install behaviour is not modified here" "test -f .npmrc"
+    return
+  fi
+
+  # Presence, by stat, without opening the file. A repo-local .npmrc is
+  # completely legitimate -- it is how private registries and scopes are
+  # configured. Surfaced so the reader knows install behaviour here is
+  # influenced by a file they may not have read; not an accusation.
+  finding GO ".npmrc" "present=yes; install behaviour here is modified by this file" "test -f .npmrc"
+
+  # A COUNT of matching lines. Never the line, never the value. Whether that
+  # token is valid, correctly scoped, or points at the right host is
+  # permanently unverifiable and is not guessed at.
+  n=$(grep -c '_authToken' .npmrc 2>/dev/null) || n=0
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  if [ "$n" -gt 0 ]; then
+    finding GO ".npmrc auth" "auth_lines=$n; a credential is configured here. Ferret reports only that such a line exists -- it does not read the value, and cannot say whether the token is valid or correctly scoped" \
+      "grep -c '_authToken' .npmrc"
+  else
+    finding GO ".npmrc auth" "auth_lines=0" "grep -c '_authToken' .npmrc"
+  fi
+
+  # A named non-secret line, anchored at start-of-line so the pattern can only
+  # capture the registry setting. Safe because registry= holds a URL; an auth
+  # line is spelled //host/:_authToken= and cannot match ^registry=.
+  reg=$(grep '^registry=' .npmrc 2>/dev/null | head -1 | cut -d= -f2-) || reg=""
+  if [ -n "$reg" ]; then
+    finding GO ".npmrc registry" "registry=$reg; packages come from here, not necessarily the public default" "grep '^registry=' .npmrc"
+  else
+    finding GO ".npmrc registry" "registry=unset; the public default applies" "grep '^registry=' .npmrc"
+  fi
+
+  # ignore-scripts=true blocks lifecycle scripts: a hardening measure, and
+  # also a cause of packages that appear installed but were never built, since
+  # native modules compile in a postinstall. Reported either way -- the reader
+  # needs to know which regime they are in when an install "succeeds" and the
+  # module is missing its binary.
+  ign=$(grep '^ignore-scripts=' .npmrc 2>/dev/null | head -1 | cut -d= -f2-) || ign=""
+  if [ -n "$ign" ]; then
+    finding GO ".npmrc ignore-scripts" "ignore_scripts=$ign; lifecycle scripts are affected, so native modules may install without being built" "grep '^ignore-scripts=' .npmrc"
+  else
+    finding GO ".npmrc ignore-scripts" "ignore_scripts=unset (default false)" "grep '^ignore-scripts=' .npmrc"
+  fi
+}
+
 # --- run --------------------------------------------------------------------
 
 probe_clock
@@ -384,6 +609,7 @@ probe_inodes
 probe_arch
 probe_libc
 probe_path
+probe_pm
 probe_git
 
 n_ran=$((n_go + n_nogo + n_unknown + n_na))
