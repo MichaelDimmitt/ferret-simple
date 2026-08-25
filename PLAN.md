@@ -144,23 +144,64 @@ GO/0, UNKNOWN/2 (with `curl` removed from `PATH`), bad-flag/3.
 
 **Where M0 diverged from this section, and why:**
 
-1. **A fourth severity band, `WARN`, that does not affect the exit code.**
-   This section names four *states* but asks for a *warnings* section, so the
-   band was already implied. It exists because two of `bootstrap.sh`'s
-   findings had to move into it — see below.
-2. **Duplicate `PATH` entries and a dirty working tree are `WARN`, not
-   `NO-GO`.** `bootstrap.sh` made both blockers. Neither blocks anything: a
-   dirty tree is the normal state of a machine someone is working on, and
-   duplicate `PATH` entries only cost exec time. As blockers they would put a
-   NO-GO headline and exit 1 on a large share of healthy machines, which is
-   the no-false-positives invariant failing in the direction that gets a tool
-   ignored. (The dirty-tree check itself is M1/Layer 6; the rule is recorded
-   here because the severity decision was made now.)
-3. **A clean run is `GO` and exits 0.** `bootstrap.sh` could never say GO,
+1. **A clean run is `GO` and exits 0.** `bootstrap.sh` could never say GO,
    because it was a fallback that had left most of a JSON manifest unread and
    could not claim what it had not checked. Here the script *is* the checks,
    so there is no unread remainder and a clean run can honestly say so. This
    is what makes exit 0 reachable at all, as this milestone requires.
+2. **No `remedy` field, and no severity ranking beyond the four states.** See
+   below — this one is a correction to how the whole tool was being built.
+3. **Sections ordered by severity were built, then removed.** This bullet is
+   left in the checklist above as met, because it was; the renderer that met
+   it is gone for the reason in the next section.
+
+### The reader is a model, and that trimmed the script
+
+Stated separately because it changed a decision already made, and because it
+is the single most load-bearing thing about this tool's output.
+
+The output exists to be read by a model that will then decide what to do for
+a specific user on a specific machine. Anything in the report that is
+*judgment rather than measurement* is therefore both redundant and harmful:
+redundant because the model redoes it with more context, harmful because a
+confident-looking string invites deference instead of reasoning.
+
+What that removed:
+
+- **The `remedy` field, entirely.** Every remedy was a guess written without
+  knowing the machine or the user's goal — the macOS `sntp` line fired on
+  Linux, "fix your shell rc" could not say which rc. Remediation is already
+  in the *Explicitly not building* table; a canned remedy string was that
+  same thing smuggled in one line at a time.
+- **`WARN`, and with it the whole severity question.** The plan was to
+  re-derive every ported severity against "does this stop work right now?"
+  That question has no single answer: duplicate `PATH` entries matter when
+  the user asks why the wrong binary wins and are irrelevant otherwise. So
+  the script no longer answers it. `probe_path` reports
+  `entries=40 unique=30 duplicated=10` and stops. **When the manifest's
+  severity encodes a workflow judgment rather than a broken machine, the
+  finding is reported as a measurement and the severity is dropped** — that
+  is the rule M1 ports under.
+- **Severity sections, glyphs, and column padding.** Grouping by severity is
+  ranking. Glyphs restated the state word. Padding was alignment for eyes,
+  and it let a long title shift every column after it.
+
+What that *kept*, and why it is not the same thing:
+
+- **`NO-GO` still exists**, for the narrow set where the measurement itself
+  says the machine is unusable — no disk, clock skew breaking TLS. Not a
+  taste call about a workflow.
+- **`UNKNOWN` is now the load-bearing state.** A model reading a report
+  cannot otherwise distinguish "checked, fine" from "silently skipped". Every
+  other distinction in this output it can re-derive; that one it cannot.
+- **Raw values alongside the prose** (`skew_s=0 threshold_s=300`). The model
+  should not have to parse English back into integers the script already had,
+  and stating the threshold lets it weigh a near-miss itself.
+
+**Consequence for M4.** That milestone says "the output is an interface for a
+model." Most of it is now already true, but it should be read as the place
+where this renderer is revisited, not where `--prompt` is bolted onto the
+M0 one.
 
 Two defects were found by running it rather than by testing it, in the spirit
 of `reference/LESSONS.md`, and both are recorded at their sites in the script:
@@ -183,9 +224,18 @@ The checks. This is the substance of the tool.
 
 **Port from `../project-ferret/manifest/*.json`** — 34 checks, each already run
 against a real machine and confirmed by hand. Take the *probe*, the
-*expectation*, the *severity*, and especially the `notes`, which carry the
-reasoning and several shipped-defect post-mortems. Translate JSON to shell; do
-not re-derive the judgment.
+*expectation*, and especially the `notes`, which carry the reasoning and
+several shipped-defect post-mortems. Translate JSON to shell; do not re-derive
+the judgment.
+
+**Do not port `severity` wholesale.** Per M0's "the reader is a model" note:
+a manifest severity that says *this machine is unusable* (no disk, clock skew
+breaking TLS, mid-rebase) ports as `NO-GO`. A severity that encodes a
+*workflow judgment* — dirty tree, duplicate `PATH`, more than one lockfile —
+does not port at all; the check reports its measurement with the raw numbers
+and lets the model weigh it. When in doubt, report the measurement: the
+script cannot know what the user is trying to do, and guessing is how a tool
+earns an exit 1 on a healthy machine and stops being run.
 
 - [ ] **Layer 0 — the box.** Clock skew vs network time, disk free, inodes,
       arch, libc flavour (glibc vs musl)

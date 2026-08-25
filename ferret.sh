@@ -42,23 +42,18 @@ OPTIONS
   --help        this text
 
 WHAT IT DOES
-  Runs a handful of read-only probes and prints what it found. Every finding
-  names the command that produced it, so you can re-run it by hand.
+  Runs read-only probes and prints what it found, one measurement per line,
+  each with the command that produced it. It does not rank findings or
+  propose fixes -- the output is meant to be read by a model that will do
+  both with context this script does not have.
 
-STATES
-  ok      checked, and fine
-  FAIL    checked, and broken -- this blocks work
-  warn    checked, and worth knowing, but not blocking
-  ????    could NOT be checked. This is not the same as fine.
-  n/a     does not apply to this machine
+  GO measured, fine · NO-GO measured, broken · UNKNOWN not measured, which
+  is not the same as fine · N/A does not apply here.
 
 EXIT CODES
-  0  clean
-  1  at least one blocker
-  2  no blockers, but something could not be checked
-  3  ferret itself could not run
-
-  2 is never collapsed into 0. A silent omission is a false green.
+  0 clean · 1 blocker · 2 something could not be checked · 3 ferret itself
+  could not run. 2 is never collapsed into 0; a silent omission is a false
+  green.
 
 It installs nothing, writes nothing, and never opens a secret.
 EOF
@@ -75,13 +70,26 @@ done
 
 # --- findings ---------------------------------------------------------------
 #
-# Accumulated as TAB-separated lines: STATE TITLE DETAIL COMMAND REMEDY. Held
-# in a file rather than a variable because a subshell in a pipeline cannot
-# write back to its parent, and several probes below run in one.
+# Accumulated as TAB-separated lines: STATE TITLE DETAIL COMMAND. Held in a
+# file rather than a variable because a subshell in a pipeline cannot write
+# back to its parent, and several probes below run in one.
 #
-# COMMAND is new here and is not optional: PLAN.md makes "every finding names
-# the command that produced it" an invariant. A finding you cannot reproduce
-# by hand is a claim, not a measurement.
+# COMMAND is not optional: PLAN.md makes "every finding names the command that
+# produced it" an invariant. A finding you cannot reproduce by hand is a
+# claim, not a measurement.
+#
+# There is deliberately NO remedy field. The reader of this output is a model
+# deciding what to do for a specific user on a specific machine, and a remedy
+# written here is a guess made without any of that context -- the macOS `sntp`
+# line fires on Linux, "fix your shell rc" cannot say which rc. Proposing
+# fixes is the model's half (SPIRIT.md: "the AI is the flexible half"; PLAN.md
+# puts remediation in the not-building table). A canned string is worse than
+# none, because it looks authoritative enough to be deferred to instead of
+# reasoned past.
+#
+# DETAIL states the measurement, and where there are numbers behind it, states
+# them as key=value alongside the prose. The model should not have to parse
+# English back into the integers the script already had.
 #
 # The delimiter is a tab, not the `|` bootstrap.sh used. Adding the command
 # field made `|` unusable: the first probe carrying a pipeline (`curl ... |
@@ -97,19 +105,17 @@ trap 'rm -f "$findings"' EXIT HUP INT TERM
 
 n_go=0
 n_nogo=0
-n_warn=0
 n_unknown=0
 n_na=0
 
 TAB=$(printf '\t')
 
 finding() {
-  # finding STATE TITLE DETAIL COMMAND [REMEDY]
-  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "${5:-}" >>"$findings"
+  # finding STATE TITLE DETAIL COMMAND
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >>"$findings"
   case "$1" in
     GO)      n_go=$((n_go + 1)) ;;
     NO-GO)   n_nogo=$((n_nogo + 1)) ;;
-    WARN)    n_warn=$((n_warn + 1)) ;;
     UNKNOWN) n_unknown=$((n_unknown + 1)) ;;
     N/A)     n_na=$((n_na + 1)) ;;
   esac
@@ -144,11 +150,13 @@ probe_clock() {
   fi
   skew=$((l_epoch - r_epoch))
   [ "$skew" -lt 0 ] && skew=$((-skew))
+  # 300s is the threshold where TLS handshakes and signed tokens start being
+  # rejected. Stated in the detail so the model can weigh a near-miss itself
+  # rather than trusting the side of the line the script put it on.
   if [ "$skew" -le 300 ]; then
-    finding GO "Clock skew" "${skew}s from network time" "$cmd"
+    finding GO "Clock skew" "skew_s=$skew threshold_s=300; local clock agrees with network time" "$cmd"
   else
-    finding NO-GO "Clock skew" "${skew}s from network time; TLS and tokens fail past ~300s" "$cmd" \
-      "sudo sntp -sS time.apple.com   # or enable automatic time sync"
+    finding NO-GO "Clock skew" "skew_s=$skew threshold_s=300; past this TLS handshakes and signed tokens are rejected" "$cmd"
   fi
 }
 
@@ -162,10 +170,9 @@ probe_disk() {
   esac
   mb=$((avail / 1024))
   if [ "$mb" -lt 500 ]; then
-    finding NO-GO "Disk space" "${mb}MB free; installs and builds will fail" "$cmd" \
-      "free space on this volume, then re-run"
+    finding NO-GO "Disk space" "free_mb=$mb threshold_mb=500; installs and builds fail below this" "$cmd"
   else
-    finding GO "Disk space" "${mb}MB free" "$cmd"
+    finding GO "Disk space" "free_mb=$mb threshold_mb=500" "$cmd"
   fi
 }
 
@@ -198,10 +205,9 @@ probe_inodes() {
       finding UNKNOWN "Inodes" "this platform's df does not report inode use" "$cmd" ;;
     *)
       if [ "$ipct" -ge 95 ]; then
-        finding NO-GO "Inodes" "${ipct}% used; writes fail with space still free" "$cmd" \
-          "delete unused files or node_modules trees on this volume"
+        finding NO-GO "Inodes" "used_pct=$ipct threshold_pct=95; writes fail here with bytes still free" "$cmd"
       else
-        finding GO "Inodes" "${ipct}% used" "$cmd"
+        finding GO "Inodes" "used_pct=$ipct threshold_pct=95" "$cmd"
       fi ;;
   esac
 }
@@ -238,22 +244,21 @@ probe_libc() {
 
 probe_path() {
   # Duplicate PATH entries slow every exec and usually mean a shell rc was
-  # sourced twice. bootstrap.sh called this NO-GO; here it is a warning.
+  # sourced twice. bootstrap.sh called this NO-GO, which would exit 1 on a
+  # large share of perfectly healthy machines.
   #
-  # The reason is the no-false-positives invariant. Duplicates block nothing.
-  # Making them a blocker means a NO-GO headline and exit 1 on a large share
-  # of working developer machines, which is exactly how a tool gets ignored --
-  # and an ignored tool has failed completely rather than partially.
+  # It is neither. The script reports the count and lets the model weigh it:
+  # duplicates matter when the question is "why is my shell slow" or "why does
+  # the wrong binary win", and are irrelevant when the question is anything
+  # else. That is a judgment about the user's goal, which the script does not
+  # have and the model does.
   cmd='printf %s "$PATH" | tr : "\n"'
   n=$(printf '%s' "${PATH:-}" | tr ':' '\n' | grep -c .) || n=0
   u=$(printf '%s' "${PATH:-}" | tr ':' '\n' | grep . | sort -u | wc -l | tr -d ' ') || u=0
   if [ "$n" -eq 0 ]; then
     finding UNKNOWN "PATH" "empty or unreadable" "$cmd"
-  elif [ "$n" -ne "$u" ]; then
-    finding WARN "PATH" "$n entries, $u unique — $((n - u)) duplicated" "$cmd" \
-      "de-duplicate PATH in your shell rc"
   else
-    finding GO "PATH" "$n entries, no duplicates" "$cmd"
+    finding GO "PATH" "entries=$n unique=$u duplicated=$((n - u))" "$cmd"
   fi
 }
 
@@ -266,7 +271,7 @@ probe_arch
 probe_libc
 probe_path
 
-n_ran=$((n_go + n_nogo + n_warn + n_unknown + n_na))
+n_ran=$((n_go + n_nogo + n_unknown + n_na))
 
 # The headline. Blockers outrank unknowns, because a found blocker is a decided
 # answer and reporting it as "unknown" buries the one thing the reader must act
@@ -292,47 +297,35 @@ fi
 
 # --- output -----------------------------------------------------------------
 #
-# Plain text a model parses without ceremony, and a human reads in a hurry.
-# Markers are words, not colour: they survive a pipe, a CI log, and a
-# colourblind reader. UNKNOWN is never the same glyph as GO.
+# The reader is a model deciding what to do for a user. So this is a flat list
+# of measurements, not a dashboard.
+#
+# What was cut, and why, since a renderer only ever grows back:
+#   - Severity sections (Blockers/Warnings/Passed). Grouping by severity is
+#     ranking, and ranking against the user's actual goal is the model's job.
+#     It also cost one full pass over the findings file per state.
+#   - Glyph column (ok/FAIL/????). The state is already the first word.
+#   - Column padding. Alignment is for eyes, and a long title silently shifted
+#     every column after it.
+# The state word stays, because GO / NO-GO / UNKNOWN is not a ranking -- it is
+# part of the measurement, and UNKNOWN especially is a fact the model cannot
+# recover any other way.
 
-printf 'VERDICT  %s\n' "$headline"
-printf '         %s\n' "$headline_detail"
-printf '\n'
+printf 'VERDICT %s — %s\n\n' "$headline" "$headline_detail"
 
-# Order is severity: blockers, then what could not be checked, then warnings,
-# then the passed count. What could not be checked ranks ABOVE warnings on
-# purpose -- PLAN.md: a gap in the picture is stated as prominently as a
-# failure.
-for state in NO-GO UNKNOWN WARN GO N/A; do
-  c=$(grep -c "^$state$TAB" "$findings" 2>/dev/null) || c=0
-  [ "$c" -gt 0 ] || continue
+# One pass, source order. Each finding is two lines: the measurement, and the
+# command that produced it, so any line can be re-run by hand.
+while IFS="$TAB" read -r st ti de cd; do
+  printf '%s %s: %s\n' "$st" "$ti" "$de"
+  [ -n "$cd" ] && printf '  $ %s\n' "$cd"
+done <"$findings"
 
-  case "$state" in
-    NO-GO)   title="Blockers" ;;
-    UNKNOWN) title="Could not check" ;;
-    WARN)    title="Warnings" ;;
-    GO)      title="Passed" ;;
-    N/A)     title="Not applicable" ;;
-  esac
-
-  printf '%s (%s)\n' "$title" "$c"
-  [ "$state" = UNKNOWN ] && printf '  These were not verified. That is not the same as verified-good.\n'
-
-  while IFS="$TAB" read -r st ti de cd rem; do
-    [ "$st" = "$state" ] || continue
-    case "$st" in
-      GO)      glyph="ok  " ;;
-      NO-GO)   glyph="FAIL" ;;
-      WARN)    glyph="warn" ;;
-      UNKNOWN) glyph="????" ;;
-      N/A)     glyph="n/a " ;;
-    esac
-    printf '  %s %-22s %s\n' "$glyph" "$ti" "$de"
-    [ -n "$cd" ]  && printf '       from:   %s\n' "$cd"
-    [ -n "$rem" ] && printf '       remedy: %s\n' "$rem"
-  done <"$findings"
-  printf '\n'
-done
+# UNKNOWN is never GO. Said once, in words, at the point where it is
+# actionable -- a model reading a report cannot otherwise distinguish
+# "checked, fine" from "silently skipped", and that difference is the whole
+# reason this state exists.
+if [ "$n_unknown" -gt 0 ]; then
+  printf '\n%s check(s) above are UNKNOWN: not measured, which is not the same as fine.\n' "$n_unknown"
+fi
 
 exit "$exit_code"
