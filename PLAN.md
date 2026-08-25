@@ -249,10 +249,10 @@ earns an exit 1 on a healthy machine and stops being run.
 - [ ] **Layer 4 — runtime vs pin.** `.nvmrc` / `.node-version` / `engines` /
       `packageManager` / `.tool-versions` against what actually resolves.
       Version manager conflicts
-- [ ] **Layer 5 — package manager.** Lockfile count (>1 is a finding), lockfile
+- [x] **Layer 5 — package manager.** Lockfile count (>1 is a finding), lockfile
       vs PM version, `.npmrc` registry and `ignore-scripts` **without opening
       auth lines**, `node_modules` vs lockfile agreement
-- [ ] **Layer 6 — git.** Repo or not, mid-rebase/merge/cherry-pick/bisect,
+- [x] **Layer 6 — git.** Repo or not, mid-rebase/merge/cherry-pick/bisect,
       dirty tree, shallow clone, `safe.directory` / dubious ownership
 
 **Three lessons from the predecessor, each a shipped defect:**
@@ -274,6 +274,62 @@ earns an exit 1 on a healthy machine and stops being run.
 **Exit:** run on a real machine; **every finding confirmed by hand** before it
 ships. Run on Linux too — the predecessor only ever ran on macOS and says so;
 expect a second OS to find defects.
+
+### Layers 5 and 6 — done, and what they cost
+
+Built first, out of numeric order, because they carry the highest-value
+findings (lockfile drift and mid-rebase are what actually break people) and
+because Layer 5 is where the secrets invariant needed to be gotten right
+before nine checks were written against a looser habit.
+
+**Severity departures from the manifest**, under the rule above:
+
+| Check | Manifest | Here | Why |
+|---|---|---|---|
+| `git.present` | blocker | UNKNOWN | Git missing does not make the machine unusable; it makes the layer unmeasurable |
+| `git.repo.shallow` (old git) | NO-GO | UNKNOWN | The manifest calls resolving `unknown` to NO-GO "the honest outcome". It is not — could-not-determine is exactly UNKNOWN |
+| `git.repo.dirty` | warning | measurement | Matters when asking why a build is not reproducible; irrelevant when chasing a DNS failure. The model's call |
+| `pm.node_modules.present` | blocker | measurement | "About to run `npm ci`" is a workflow state, not an unusable machine |
+
+`NO-GO` kept for mid-operation and `safe.directory`: both say the machine is
+unusable right now, not a matter of taste.
+
+**Three defects found by running it, each of which had rendered as a
+confident pass** — the LESSONS.md pattern, and the reason the exit bar is
+"confirmed by hand" rather than "the tests are green":
+
+1. **Staleness checked only the first lockfile found.** With two lockfiles it
+   compared `node_modules` against `package-lock.json` while `pnpm-lock.yaml`
+   was the newer one, reporting `stale=no` over a genuinely stale tree. Found
+   because the fixture had two lockfiles — which is itself one of this
+   layer's findings.
+2. **`pnpm --version` inside a repo reports the pin, not the binary.** pnpm
+   reads `packageManager` and self-downgrades, so the check compared the pin
+   against itself and could only ever answer `exact`. It printed
+   `pinned=1.0.0 installed=1.0.0 match=exact` on a machine running pnpm
+   10.12.1. **npm does not do this**, which is why the first fixture missed
+   it. Now measured from outside the repo. *Generalise this: a probe run
+   inside the thing it measures may be answered by the thing it measures.*
+3. **A displayed command that was not re-runnable.** The mid-operation finding
+   showed a `{a,b,c}` brace expansion — bash-only, and this tool insists on
+   `sh`. "Every finding names the command that produced it" is worth nothing
+   if the named command does not run. Displayed commands are now re-run
+   verbatim under `dash` as part of verifying a check.
+
+**Version comparison is literal, not semver range satisfaction,** and the
+finding says so. `packageManager` is an exact pin, so literal inequality is
+what violating it means; an approximate range comparison implemented in `sh`
+that looked authoritative would be the confidently-wrong logic this tool
+exists to avoid.
+
+**Secret handling, verified rather than asserted.** A fixture with a
+distinctive fake token confirms it is absent from stdout, absent from stderr,
+present in no fragment, and that `_authToken=` renders nowhere in any form.
+The report says `auth_lines=1` and stops. That test is worth keeping when
+`.npmrc` handling changes.
+
+**Still open for M1:** Layers 0 (reconcile against the manifest's 5 machine
+checks), 2, 3, 4 — and the Linux run, which nothing so far has had.
 
 ---
 
