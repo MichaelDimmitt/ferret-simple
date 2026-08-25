@@ -80,11 +80,15 @@ Concretely, that means:
 
 ## Status
 
-M0 of [`PLAN.md`](./PLAN.md). The reporting skeleton works; the substance —
-six layers of real checks, `skills/`, and the model handoff — is M1 onward.
+M0 complete; M1 two layers of six — package manager and git. The rest of the
+checks, `skills/`, and the model handoff are still ahead.
 
-Verified under `dash` and `sh` with byte-identical output. Not yet run on
-Linux.
+Verified under `dash` and `sh` with byte-identical output. **Not yet run on
+Linux.**
+
+**Picking this up?** [`CONTINUE.md`](./CONTINUE.md) — where things stand, what
+to build next and in what order, the five rules this repo runs on, and the
+open questions.
 
 ## Why it is like this
 
