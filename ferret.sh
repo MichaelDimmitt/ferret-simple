@@ -262,6 +262,120 @@ probe_path() {
   fi
 }
 
+# --- Layer 6: git -----------------------------------------------------------
+#
+# Ported from ../project-ferret/manifest/06-git.json. The probes and the
+# reasoning are that manifest's; the severities are re-derived under the rule
+# in PLAN.md M1 -- "machine unusable" ports as NO-GO, a workflow judgment
+# reports its measurement and lets the model weigh it.
+#
+# Two deliberate departures from the manifest's severity, both recorded in
+# PLAN.md:
+#   - git.present is `blocker` there. Git being absent does not make the
+#     machine unusable; it makes this layer unmeasurable, which is UNKNOWN.
+#   - git.repo.shallow resolves `unknown` (older git, no --is-shallow-
+#     repository) to NO-GO there, calling it "the honest outcome". It is not:
+#     could-not-determine is exactly UNKNOWN, and collapsing it into a
+#     blocker is the false-green invariant inverted.
+
+probe_git() {
+  # This layer's root. Every check below asks git a question, so when git is
+  # absent they would all fail for one reason and report five findings where
+  # there is one.
+  if ! command -v git >/dev/null 2>&1; then
+    finding UNKNOWN "Git" "git not installed; nothing in this layer could be measured" "command -v git"
+    return
+  fi
+
+  if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || echo no)" != true ]; then
+    finding N/A "Git repo" "not a git repository; repo checks do not apply here" "git rev-parse --is-inside-work-tree"
+    return
+  fi
+
+  # safe.directory first: git refuses to operate on a repo owned by another
+  # user -- routine in containers, on mounted volumes, after a sudo checkout --
+  # and that refusal stops every git command dead. Without this check the
+  # probes below fail with no explanation. There is no direct query for "would
+  # git refuse this", so detect by trying a harmless command and inspecting
+  # the failure.
+  if ! git status --porcelain >/dev/null 2>&1; then
+    if git status 2>&1 | grep -q 'dubious ownership'; then
+      finding NO-GO "Git safe.directory" "git refuses this repo as dubious ownership; every git command fails until it is trusted" \
+        "git status --porcelain"
+    else
+      finding UNKNOWN "Git safe.directory" "git status failed for a reason other than ownership" "git status --porcelain"
+    fi
+    return
+  fi
+
+  probe_git_mid_operation
+  probe_git_dirty
+  probe_git_shallow
+}
+
+probe_git_mid_operation() {
+  # A synthetic state belonging to no branch: a build result, a lockfile, or a
+  # dependency tree measured now describes nothing that will exist afterwards.
+  # NO-GO is not a taste call here. Detected by the marker files git itself
+  # uses, which is how git's own prompt scripts do it.
+  # The displayed command must be re-runnable as written. An earlier draft
+  # showed a {a,b,c} brace expansion, which is bash-only and would fail in the
+  # sh this tool insists on -- a command the reader cannot actually re-run is
+  # the invariant broken quietly.
+  cmd='d=$(git rev-parse --git-dir); ls -d "$d"/rebase-merge "$d"/rebase-apply "$d"/MERGE_HEAD "$d"/CHERRY_PICK_HEAD "$d"/BISECT_LOG 2>/dev/null'
+  d=$(git rev-parse --git-dir 2>/dev/null) || d=""
+  if [ -z "$d" ]; then
+    finding UNKNOWN "Git operation" "could not locate the git dir" "git rev-parse --git-dir"
+    return
+  fi
+  if [ -d "$d/rebase-merge" ] || [ -d "$d/rebase-apply" ]; then op=rebase
+  elif [ -f "$d/MERGE_HEAD" ]; then op=merge
+  elif [ -f "$d/CHERRY_PICK_HEAD" ]; then op=cherry-pick
+  elif [ -f "$d/BISECT_LOG" ]; then op=bisect
+  else op=""; fi
+
+  if [ -n "$op" ]; then
+    finding NO-GO "Git operation" "state=$op in progress; the tree belongs to no branch, so anything measured here describes a state that will not survive it" "$cmd"
+  else
+    branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unknown"
+    finding GO "Git operation" "state=clean branch=$branch" "$cmd"
+  fi
+}
+
+probe_git_dirty() {
+  # Counts changed paths rather than listing them: filenames can be sensitive,
+  # and the count is what the reader acts on.
+  #
+  # The manifest calls this `warning`; here it is a measurement with no
+  # severity attached. An uncommitted tree is the normal state of active
+  # development, and whether it matters depends entirely on the question being
+  # asked -- irrelevant when debugging a DNS failure, decisive when asking why
+  # a build is not reproducible. That is the model's call, not the script's.
+  cmd='git status --porcelain | wc -l'
+  n=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ') || n=""
+  case "$n" in
+    ''|*[!0-9]*) finding UNKNOWN "Git tree" "git status did not report a usable count" "$cmd" ;;
+    0) finding GO "Git tree" "changed_paths=0; tree is clean" "$cmd" ;;
+    *) finding GO "Git tree" "changed_paths=$n; a build from this tree is not reproducible by anyone else" "$cmd" ;;
+  esac
+}
+
+probe_git_shallow() {
+  # A shallow clone breaks anything that walks history: git describe,
+  # changelog generation, tag-derived versions, release tooling that counts
+  # commits since a tag. CI checkouts are shallow by default, so this is
+  # common and usually invisible until a version string comes out wrong.
+  cmd='git rev-parse --is-shallow-repository'
+  s=$(git rev-parse --is-shallow-repository 2>/dev/null) || s=""
+  case "$s" in
+    false) finding GO "Git history" "shallow=false; full history present" "$cmd" ;;
+    true)  finding GO "Git history" "shallow=true; history is truncated, so git describe and tag-derived versions will be wrong" "$cmd" ;;
+    # Git older than 2.15 has no --is-shallow-repository. That is a gap in the
+    # picture, not a finding about the repo.
+    *)     finding UNKNOWN "Git history" "this git does not support --is-shallow-repository; depth not determined" "$cmd" ;;
+  esac
+}
+
 # --- run --------------------------------------------------------------------
 
 probe_clock
@@ -270,6 +384,7 @@ probe_inodes
 probe_arch
 probe_libc
 probe_path
+probe_git
 
 n_ran=$((n_go + n_nogo + n_unknown + n_na))
 
